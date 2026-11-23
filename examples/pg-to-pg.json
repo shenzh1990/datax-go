@@ -1,0 +1,45 @@
+{
+  "job": {
+    "setting": {
+      "speed": {
+        "channel": 1
+      },
+      "errorLimit": {
+        "record": 0,
+        "percentage": 0.02
+      }
+    },
+    "content": [
+      {
+        "reader": {
+          "name": "postgresqlreader",
+          "parameter": {
+            "username": "postgres",
+            "password": "password",
+            "column": ["id", "name", "email"],
+            "connection": [
+              {
+                "table": ["users"],
+                "jdbcUrl": ["jdbc:postgresql://localhost:5432/source_db"]
+              }
+            ]
+          }
+        },
+        "writer": {
+          "name": "postgresqlwriter",
+          "parameter": {
+            "username": "postgres",
+            "password": "password",
+            "column": ["id", "name", "email"],
+            "connection": [
+              {
+                "table": ["users_copy"],
+                "jdbcUrl": "jdbc:postgresql://localhost:5432/target_db"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

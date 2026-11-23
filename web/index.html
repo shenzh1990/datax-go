@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#152826">
+  <title>数据中台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到内容</a>
+  <div class="shell" id="shell">
+    <aside class="sidebar" hidden>
+      <a href="#overview" class="brand" aria-label="数据中台首页">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <strong>数据中台</strong>
+      </a>
+      <nav aria-label="主导航">
+        <a href="#overview" data-page="overview"><span class="icon icon-overview" aria-hidden="true"></span>运行概览</a>
+        <a href="#sources" data-page="sources"><span class="icon icon-database" aria-hidden="true"></span>数据源</a>
+        <a href="#jobs" data-page="jobs"><span class="icon icon-jobs" aria-hidden="true"></span>同步任务</a>
+        <a href="#runs" data-page="runs"><span class="icon icon-runs" aria-hidden="true"></span>执行记录</a>
+        <div class="nav-group" id="access-nav" hidden>
+          <p>系统管理</p>
+          <a href="#users" data-page="users"><span class="icon icon-users" aria-hidden="true"></span>用户管理</a>
+          <a href="#roles" data-page="roles"><span class="icon icon-roles" aria-hidden="true"></span>角色管理</a>
+          <a href="#organizations" data-page="organizations"><span class="icon icon-organizations" aria-hidden="true"></span>机构管理</a>
+          <a href="#permissions" data-page="permissions"><span class="icon icon-permissions" aria-hidden="true"></span>权限管理</a>
+        </div>
+      </nav>
+      <div class="sidebar-footer"><span class="engine-mark" aria-hidden="true">R</span><span><strong>Rust 执行引擎</strong><small>本地工作区</small></span></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar" hidden>
+        <div class="breadcrumbs"><span>工作台</span><span class="separator" aria-hidden="true">/</span><strong id="current-page">运行概览</strong></div>
+        <div class="account-actions">
+          <button class="button secondary small" type="button" id="refresh"><span aria-hidden="true">↻</span> 刷新</button>
+          <span id="account-name" class="account-name"></span>
+          <button class="button secondary small" type="button" id="logout">退出</button>
+        </div>
+      </header>
+      <main id="main" tabindex="-1" aria-busy="true">
+        <div class="panel loading" role="status">正在读取工作区…</div>
+      </main>
+    </div>
+  </div>
+  <dialog id="editor" aria-labelledby="editor-title"></dialog>
+  <p role="status" id="notification" class="notification" hidden></p>
+  <noscript>请启用 JavaScript 以使用数据中台。</noscript>
+</body>
+</html>
