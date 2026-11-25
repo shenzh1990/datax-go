@@ -9,11 +9,19 @@ use postgres::{Client, Config, NoTls, SimpleQueryMessage, Statement};
 
 pub struct PgConn {
     client: Client,
+    read_only: bool,
 }
 
 impl Conn for PgConn {
     fn execute(&mut self, sql: &str) -> Result<()> {
         self.client.batch_execute(sql)?;
+        Ok(())
+    }
+
+    fn begin_read_only(&mut self) -> Result<()> {
+        self.client
+            .batch_execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")?;
+        self.read_only = true;
         Ok(())
     }
 
@@ -28,6 +36,24 @@ impl Conn for PgConn {
 
     fn read_rows(&mut self, sql: &str, visit: &mut dyn FnMut(Record) -> Result<()>) -> Result<()> {
         const FETCH_SIZE: usize = 1024;
+        if self.read_only {
+            let statement = self.client.prepare(sql)?;
+            self.client
+                .batch_execute(&format!("DECLARE datax_reader NO SCROLL CURSOR FOR {sql}"))?;
+            loop {
+                let rows = visit_rows(
+                    self.client
+                        .simple_query("FETCH FORWARD 8 FROM datax_reader")?,
+                    Some(&statement),
+                    visit,
+                )?;
+                if rows < 8 {
+                    break;
+                }
+            }
+            self.client.batch_execute("CLOSE datax_reader")?;
+            return Ok(());
+        }
         let statement = match self.client.prepare(sql) {
             Ok(statement) => Some(statement),
             Err(err) if err.code() == Some(&SqlState::SYNTAX_ERROR) => None,
@@ -253,7 +279,10 @@ pub fn connect(cfg: &serde_json::Value) -> Result<Box<dyn Conn>> {
         .user(username)
         .password(password)
         .connect(NoTls)?;
-    Ok(Box::new(PgConn { client }))
+    Ok(Box::new(PgConn {
+        client,
+        read_only: false,
+    }))
 }
 
 #[cfg(test)]

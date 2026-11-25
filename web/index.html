@@ -18,32 +18,49 @@
         <strong>数据中台</strong>
       </a>
       <nav aria-label="主导航">
-        <a href="#overview" data-page="overview"><span class="icon icon-overview" aria-hidden="true"></span>运行概览</a>
-        <a href="#sources" data-page="sources"><span class="icon icon-database" aria-hidden="true"></span>数据源</a>
-        <a href="#jobs" data-page="jobs"><span class="icon icon-jobs" aria-hidden="true"></span>同步任务</a>
-        <a href="#runs" data-page="runs"><span class="icon icon-runs" aria-hidden="true"></span>执行记录</a>
-        <div class="nav-group" id="access-nav" hidden>
-          <p>系统管理</p>
+        <div class="nav-group" role="group" aria-labelledby="nav-workspace" hidden>
+          <p id="nav-workspace">工作台</p>
+          <a href="#overview" data-page="overview"><span class="icon icon-overview" aria-hidden="true"></span>运行概览</a>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="nav-integration" hidden>
+          <p id="nav-integration">数据集成</p>
+          <a href="#sources" data-page="sources"><span class="icon icon-database" aria-hidden="true"></span>数据源</a>
+          <a href="#jobs" data-page="jobs"><span class="icon icon-jobs" aria-hidden="true"></span>同步任务</a>
+          <a href="#runs" data-page="runs"><span class="icon icon-runs" aria-hidden="true"></span>执行记录</a>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="nav-services" hidden>
+          <p id="nav-services">数据服务</p>
+          <a href="#data" data-page="data"><span class="icon icon-data" aria-hidden="true"></span>数据浏览</a>
+          <a href="#metadata" data-page="metadata"><span class="icon icon-metadata" aria-hidden="true"></span>元数据管理</a>
+          <a href="#apis" data-page="apis"><span class="icon icon-apis" aria-hidden="true"></span>接口管理</a>
+        </div>
+        <div class="nav-group" role="group" aria-labelledby="nav-system" hidden>
+          <p id="nav-system">系统管理</p>
           <a href="#users" data-page="users"><span class="icon icon-users" aria-hidden="true"></span>用户管理</a>
           <a href="#roles" data-page="roles"><span class="icon icon-roles" aria-hidden="true"></span>角色管理</a>
-          <a href="#organizations" data-page="organizations"><span class="icon icon-organizations" aria-hidden="true"></span>机构管理</a>
+          <div class="nav-branch" role="group" aria-label="机构管理">
+            <a href="#organizations" data-page="organizations"><span class="icon icon-organizations" aria-hidden="true"></span>机构管理</a>
+            <span class="nav-parent-label" hidden>机构管理</span>
+            <a href="#apps" data-page="apps" class="nav-child"><span class="icon icon-apps" aria-hidden="true"></span>应用管理</a>
+          </div>
           <a href="#permissions" data-page="permissions"><span class="icon icon-permissions" aria-hidden="true"></span>权限管理</a>
         </div>
       </nav>
-      <div class="sidebar-footer"><span class="engine-mark" aria-hidden="true">R</span><span><strong>Rust 执行引擎</strong><small>本地工作区</small></span></div>
     </aside>
     <div class="workspace">
       <header class="topbar" hidden>
-        <div class="breadcrumbs"><span>工作台</span><span class="separator" aria-hidden="true">/</span><strong id="current-page">运行概览</strong></div>
+        <div class="breadcrumbs"><span id="current-group">工作台</span><span class="separator" aria-hidden="true">/</span><strong id="current-page">运行概览</strong></div>
         <div class="account-actions">
           <button class="button secondary small" type="button" id="refresh"><span aria-hidden="true">↻</span> 刷新</button>
           <span id="account-name" class="account-name"></span>
           <button class="button secondary small" type="button" id="logout">退出</button>
         </div>
       </header>
-      <main id="main" tabindex="-1" aria-busy="true">
-        <div class="panel loading" role="status">正在读取工作区…</div>
-      </main>
+      <div class="workspace-sheet">
+        <main id="main" tabindex="-1" aria-busy="true">
+          <div class="panel loading" role="status">正在读取工作区…</div>
+        </main>
+      </div>
     </div>
   </div>
   <dialog id="editor" aria-labelledby="editor-title"></dialog>

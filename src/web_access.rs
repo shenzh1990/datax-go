@@ -1,7 +1,7 @@
 use super::{Api, ApiError, Console, Shared, input};
 use crate::access::{
-    Access, LoginInput, OrgInput, PasswordDigest, Role, RoleInput, SESSION_SECONDS, UserInput,
-    UserPublic, hash_password,
+    Access, CustomPermission, LoginInput, OrgInput, PasswordDigest, Role, RoleInput,
+    SESSION_SECONDS, UserInput, UserPublic, hash_password, is_builtin_permission,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -34,6 +34,11 @@ pub(super) fn routes() -> Router<Shared> {
             put(update_role).delete(delete_role),
         )
         .route("/api/access/roles/:id/permissions", put(set_permissions))
+        .route("/api/access/permissions", post(create_permission))
+        .route(
+            "/api/access/permissions/:id",
+            put(update_permission).delete(delete_permission),
+        )
         .route("/api/access/organizations", post(create_org))
         .route(
             "/api/access/organizations/:id",
@@ -379,10 +384,10 @@ fn editable_role(access: &Access, grants: &[String], id: u64) -> ApiResult<Role>
     Ok(role.clone())
 }
 
-fn proposed_grants(grants: &[String], requested: &[String]) -> ApiResult<()> {
+fn proposed_grants(access: &Access, grants: &[String], requested: &[String]) -> ApiResult<()> {
     within_grants(
         grants,
-        &Access::effective_permissions(requested.iter().map(String::as_str)),
+        &access.effective_permissions(requested.iter().map(String::as_str)),
     )
 }
 
@@ -397,7 +402,7 @@ async fn create_role(State(app): State<Shared>, headers: HeaderMap, body: Bytes)
     if !permissions.is_empty() && !require(&grants, "permissions.manage") {
         return Err(forbidden());
     }
-    proposed_grants(&grants, &permissions)?;
+    proposed_grants(&console.store.access, &grants, &permissions)?;
     let data = RoleInput {
         name,
         description,
@@ -426,7 +431,7 @@ async fn update_role(
     if permissions != current.permissions && !require(&grants, "permissions.manage") {
         return Err(forbidden());
     }
-    proposed_grants(&grants, &permissions)?;
+    proposed_grants(&console.store.access, &grants, &permissions)?;
     let data = RoleInput {
         name,
         description,
@@ -452,7 +457,7 @@ async fn set_permissions(
         name, description, ..
     } = editable_role(&console.store.access, &grants, id)?;
     let GrantForm { permissions } = input(&body)?;
-    proposed_grants(&grants, &permissions)?;
+    proposed_grants(&console.store.access, &grants, &permissions)?;
     let data = RoleInput {
         name,
         description,
@@ -460,6 +465,76 @@ async fn set_permissions(
     };
     let role = console.try_update(|store| store.access.update_role(id, data).map_err(domain))?;
     Ok(Json(json!(role)))
+}
+
+fn editable_permission<'a>(
+    access: &'a Access,
+    grants: &[String],
+    id: &str,
+) -> ApiResult<&'a CustomPermission> {
+    if is_builtin_permission(id) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "内置权限不可更改"));
+    }
+    let permission = access
+        .custom_permission(id)
+        .ok_or_else(|| ApiError::missing("自定义权限不存在"))?;
+    proposed_grants(access, grants, &permission.grants)?;
+    Ok(permission)
+}
+
+async fn create_permission(State(app): State<Shared>, headers: HeaderMap, body: Bytes) -> Api {
+    let (mut console, _, grants) = authorized(&app, &headers, &["permissions.manage"])?;
+    let mut permission: CustomPermission = input(&body)?;
+    permission.validate().map_err(domain)?;
+    let access = &console.store.access;
+    if access.custom_permission(&permission.id).is_some() {
+        return Err(ApiError::conflict("权限标识已存在"));
+    }
+    proposed_grants(access, &grants, &permission.grants)?;
+    let public = permission.public();
+    console.update(|store| store.access.create_custom_permission(permission))?;
+    Ok(Json(public))
+}
+
+async fn update_permission(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Api {
+    let (mut console, _, grants) = authorized(&app, &headers, &["permissions.manage"])?;
+    let access = &console.store.access;
+    let current = editable_permission(access, &grants, &id)?;
+    let mut permission: CustomPermission = input(&body)?;
+    if permission.id != id {
+        return Err(ApiError::invalid("权限标识不可更改"));
+    }
+    permission.validate().map_err(domain)?;
+    let next_grants = access.effective_permissions(permission.grants.iter().map(String::as_str));
+    within_grants(&grants, &next_grants)?;
+    if next_grants != access.effective_permissions(current.grants.iter().map(String::as_str)) {
+        for role in access.roles_with_permission(&id) {
+            within_grants(&grants, &access.roles_permissions(&[role.id]))?;
+        }
+    }
+    let public = permission.public();
+    console.update(|store| store.access.update_custom_permission(permission))?;
+    Ok(Json(public))
+}
+
+async fn delete_permission(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api {
+    let (mut console, _, grants) = authorized(&app, &headers, &["permissions.manage"])?;
+    let access = &console.store.access;
+    editable_permission(access, &grants, &id)?;
+    if access.roles_with_permission(&id).next().is_some() {
+        return Err(ApiError::conflict("该权限仍被角色使用，请先解除授权"));
+    }
+    console.update(|store| store.access.delete_custom_permission(&id))?;
+    Ok(done())
 }
 
 async fn delete_role(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<u64>) -> Api {
@@ -490,6 +565,9 @@ async fn update_org(
 
 async fn delete_org(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<u64>) -> Api {
     let (mut console, _, _) = authorized(&app, &headers, &["organizations.manage"])?;
+    if super::apps::org_in_use(&console.store, id) {
+        return Err(ApiError::conflict("该机构仍有关联应用"));
+    }
     console.try_update(|store| store.access.delete_org(id).map_err(domain))?;
     Ok(done())
 }

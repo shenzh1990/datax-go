@@ -15,6 +15,9 @@ pub enum DbKind {
 
 pub trait Conn: Send {
     fn execute(&mut self, sql: &str) -> Result<()>;
+    fn begin_read_only(&mut self) -> Result<()> {
+        anyhow::bail!("此数据源不支持只读事务")
+    }
     fn query(&mut self, sql: &str) -> Result<Vec<Record>>;
     fn read_rows(&mut self, sql: &str, visit: &mut dyn FnMut(Record) -> Result<()>) -> Result<()> {
         for row in self.query(sql)? {

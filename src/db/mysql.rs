@@ -67,6 +67,11 @@ impl Conn for MySqlConn {
         Ok(())
     }
 
+    fn begin_read_only(&mut self) -> Result<()> {
+        self.conn.query_drop("START TRANSACTION READ ONLY")?;
+        Ok(())
+    }
+
     fn query(&mut self, sql: &str) -> Result<Vec<Record>> {
         let mut records = Vec::new();
         self.read_rows(sql, &mut |record| {

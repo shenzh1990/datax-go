@@ -157,7 +157,8 @@ pub(crate) fn test_source(
     username: &str,
     password: &str,
 ) -> Result<()> {
-    source_operation(kind, jdbc_url, username, password, Value::Null).map(|_| ())
+    source_operation::<Value>(kind, jdbc_url, username, password, Value::Null, 512 * 1024)
+        .map(|_| ())
 }
 
 pub(crate) fn source_metadata(
@@ -173,16 +174,78 @@ pub(crate) fn source_metadata(
         username,
         password,
         json!({ "table": table }),
+        512 * 1024,
     )
 }
 
-fn source_operation(
+pub(crate) fn data_catalog(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+) -> Result<Value> {
+    data_operation(
+        kind,
+        jdbc_url,
+        username,
+        password,
+        json!({"operation": "catalog"}),
+    )
+}
+
+pub(crate) fn data_columns(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+    schema: &str,
+    name: &str,
+) -> Result<Value> {
+    let request = json!({"operation": "columns", "schema": schema, "name": name});
+    data_operation(kind, jdbc_url, username, password, request)
+}
+
+pub(crate) fn data_query(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+    query: &Value,
+) -> Result<Value> {
+    data_operation(
+        kind,
+        jdbc_url,
+        username,
+        password,
+        json!({"operation": "query", "query": query}),
+    )
+}
+
+fn data_operation(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+    request: Value,
+) -> Result<Value> {
+    source_operation(
+        kind,
+        jdbc_url,
+        username,
+        password,
+        request,
+        crate::web_meta::MAX_DATA_RESPONSE_BYTES,
+    )
+}
+
+fn source_operation<T: serde::de::DeserializeOwned + Send + 'static>(
     kind: &str,
     jdbc_url: &str,
     username: &str,
     password: &str,
     metadata: Value,
-) -> Result<Vec<String>> {
+    max_response_bytes: usize,
+) -> Result<T> {
     let config = json!({
         "kind": kind,
         "metadata": metadata,
@@ -196,9 +259,11 @@ fn source_operation(
     let stdout = child.stdout.take().expect("piped stdout");
     let output = thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.take(512 * 1024 + 1).read_to_end(&mut bytes)?;
-        anyhow::ensure!(bytes.len() <= 512 * 1024, "数据源元数据超过大小上限");
-        serde_json::from_slice::<Vec<String>>(&bytes).context("无法读取数据源响应")
+        stdout
+            .take(max_response_bytes as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= max_response_bytes, "数据源响应超过大小上限");
+        serde_json::from_slice::<T>(&bytes).context("无法读取数据源响应")
     });
     let started = Instant::now();
     loop {
@@ -260,14 +325,19 @@ pub(crate) fn child_test_source() -> Result<()> {
     };
     let outcome = (|| {
         let mut conn = crate::db::connect(kind, &config)?;
-        if config["metadata"].is_object() {
-            return crate::web_meta::discover(
-                conn.as_mut(),
-                config["kind"].as_str().unwrap_or_default(),
-                config["metadata"]["table"].as_str(),
-            );
+        let kind = config["kind"].as_str().unwrap_or_default();
+        if config["metadata"]["operation"].is_string() {
+            return crate::web_meta::data(conn.as_mut(), kind, &config["metadata"]);
         }
-        Ok(Vec::new())
+        if config["metadata"].is_object() {
+            let names = crate::web_meta::discover(
+                conn.as_mut(),
+                kind,
+                config["metadata"]["table"].as_str(),
+            )?;
+            return Ok(json!(names));
+        }
+        Ok(json!([]))
     })();
     let values = outcome.unwrap_or_else(|error| {
         let mut message = format!("{error:#}");
@@ -279,7 +349,12 @@ pub(crate) fn child_test_source() -> Result<()> {
         eprintln!("{message}");
         std::process::exit(1);
     });
-    serde_json::to_writer(io::stdout().lock(), &values)?;
+    let bytes = serde_json::to_vec(&values)?;
+    if bytes.len() > crate::web_meta::MAX_DATA_RESPONSE_BYTES {
+        eprintln!("数据源响应超过大小上限");
+        std::process::exit(1);
+    }
+    io::stdout().lock().write_all(&bytes)?;
     Ok(())
 }
 

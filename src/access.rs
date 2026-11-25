@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+#[path = "access_sqlite.rs"]
+mod sqlite;
+
 const ADMIN_ROLE: u64 = 1;
 pub const SESSION_SECONDS: u64 = 12 * 60 * 60;
 
@@ -35,6 +38,54 @@ const PERMISSIONS: &[Permission] = &[
         name: "管理数据源",
         group: "运维工作台",
         description: "新增、编辑、删除和测试数据库连接。",
+    },
+    Permission {
+        id: "data.view",
+        name: "浏览数据",
+        group: "数据服务",
+        description: "查看已接入数据源的表、视图、字段和查询结果。",
+    },
+    Permission {
+        id: "metadata.view",
+        name: "查看标准元数据",
+        group: "数据服务",
+        description: "查看已保存的标准元数据和字段定义。",
+    },
+    Permission {
+        id: "metadata.manage",
+        name: "管理标准元数据",
+        group: "数据服务",
+        description: "新增、编辑和删除标准元数据，读取数据源的表、视图和字段结构。",
+    },
+    Permission {
+        id: "apis.view",
+        name: "查看接口",
+        group: "数据服务",
+        description: "查看已配置的查询接口和调用方式。",
+    },
+    Permission {
+        id: "apis.manage",
+        name: "管理接口",
+        group: "数据服务",
+        description: "创建、编辑、停用和删除接口，轮换访问令牌。发布和轮换需要浏览数据权限。",
+    },
+    Permission {
+        id: "apps.view",
+        name: "查看应用",
+        group: "数据服务",
+        description: "查看机构所属的应用和接口授权。",
+    },
+    Permission {
+        id: "apps.manage",
+        name: "管理应用",
+        group: "数据服务",
+        description: "编辑未授权应用、停用和删除应用。创建应用、轮换密钥和维护已授权应用需要应用授权权限。",
+    },
+    Permission {
+        id: "apps.grant",
+        name: "授权应用",
+        group: "数据服务",
+        description: "与管理应用权限配合使用，创建应用、轮换密钥、分配接口和维护已授权应用。",
     },
     Permission {
         id: "jobs.view",
@@ -110,13 +161,13 @@ const PERMISSIONS: &[Permission] = &[
     },
     Permission {
         id: "permissions.manage",
-        name: "分配角色权限",
+        name: "管理权限与角色授权",
         group: "系统管理",
-        description: "修改角色包含的权限。",
+        description: "维护自定义权限项并为角色分配权限。",
     },
 ];
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserPublic {
     pub id: u64,
@@ -127,7 +178,7 @@ pub struct UserPublic {
     pub role_ids: Vec<u64>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct User {
     #[serde(flatten)]
@@ -147,7 +198,7 @@ pub struct UserInput {
     pub password: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct Role {
     pub id: u64,
     pub name: String,
@@ -165,7 +216,7 @@ pub struct RoleInput {
     pub permissions: Vec<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Org {
     pub id: u64,
@@ -189,6 +240,50 @@ pub struct LoginInput {
     pub password: String,
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomPermission {
+    pub id: String,
+    pub name: String,
+    pub group: String,
+    #[serde(default)]
+    pub description: String,
+    pub grants: Vec<String>,
+}
+
+impl CustomPermission {
+    pub fn validate(&mut self) -> Result<()> {
+        let slug = self.id.strip_prefix("custom.").unwrap_or_default();
+        ensure!(
+            (1..=64).contains(&slug.len())
+                && slug.split('-').all(|segment| {
+                    !segment.is_empty()
+                        && segment
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                }),
+            "权限标识需使用 custom. 前缀及 1–64 个小写字母、数字或连字符"
+        );
+        self.name = label(&self.name, "权限名称")?;
+        self.group = label(&self.group, "权限分组")?;
+        self.description = description(&self.description)?;
+        ensure!(!self.grants.is_empty(), "至少选择一项内置权限");
+        ensure!(
+            self.grants.iter().all(|grant| is_builtin_permission(grant)),
+            "只能选择内置权限"
+        );
+        self.grants.sort_unstable();
+        self.grants.dedup();
+        Ok(())
+    }
+
+    pub fn public(&self) -> Value {
+        let mut permission = json!(self);
+        permission["builtin"] = json!(false);
+        permission
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Access {
@@ -196,6 +291,8 @@ pub struct Access {
     users: Vec<User>,
     roles: Vec<Role>,
     organizations: Vec<Org>,
+    #[serde(default)]
+    custom_permissions: Vec<CustomPermission>,
 }
 
 impl Access {
@@ -255,6 +352,10 @@ impl Access {
         self.stored_user(id).map(|user| user.public.clone())
     }
 
+    pub fn organizations(&self) -> &[Org] {
+        &self.organizations
+    }
+
     pub fn role(&self, id: u64) -> Option<&Role> {
         self.roles.iter().find(|role| role.id == id)
     }
@@ -272,19 +373,29 @@ impl Access {
         if roles.iter().any(|role| role.builtin) {
             return all_permissions();
         }
-        Self::effective_permissions(
+        self.effective_permissions(
             roles
                 .iter()
                 .flat_map(|role| role.permissions.iter().map(String::as_str)),
         )
     }
 
-    pub fn effective_permissions<'a>(granted: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-        let granted: Vec<_> = granted.into_iter().collect();
+    pub fn effective_permissions<'a>(
+        &self,
+        granted: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut direct = Vec::new();
+        for id in granted {
+            if let Some(permission) = self.custom_permission(id) {
+                direct.extend(permission.grants.iter().map(String::as_str));
+            } else {
+                direct.push(id);
+            }
+        }
         PERMISSIONS
             .iter()
             .filter(|permission| {
-                granted.iter().any(|granted_id| {
+                direct.iter().any(|granted_id| {
                     *granted_id == permission.id || implied_view(granted_id) == Some(permission.id)
                 })
             })
@@ -296,13 +407,57 @@ impl Access {
         let mut roles = self.roles.clone();
         if let Some(admin) = roles.iter_mut().find(|role| role.builtin) {
             admin.permissions = all_permissions();
+            admin.permissions.extend(
+                self.custom_permissions
+                    .iter()
+                    .map(|permission| permission.id.clone()),
+            );
         }
+        let permissions = PERMISSIONS
+            .iter()
+            .map(|permission| {
+                let mut permission = json!(permission);
+                permission["builtin"] = json!(true);
+                permission
+            })
+            .chain(self.custom_permissions.iter().map(CustomPermission::public))
+            .collect::<Vec<_>>();
         json!({
             "users": self.users.iter().map(|user| &user.public).collect::<Vec<_>>(),
             "roles": roles,
             "organizations": self.organizations,
-            "permissions": PERMISSIONS,
+            "permissions": permissions,
         })
+    }
+
+    pub fn custom_permission(&self, id: &str) -> Option<&CustomPermission> {
+        self.custom_permissions
+            .iter()
+            .find(|permission| permission.id == id)
+    }
+
+    pub fn roles_with_permission<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Role> {
+        self.roles
+            .iter()
+            .filter(move |role| !role.builtin && role.permissions.iter().any(|grant| grant == id))
+    }
+
+    pub fn create_custom_permission(&mut self, permission: CustomPermission) {
+        self.custom_permissions.push(permission);
+    }
+
+    pub fn update_custom_permission(&mut self, permission: CustomPermission) {
+        let current = self
+            .custom_permissions
+            .iter_mut()
+            .find(|current| current.id == permission.id)
+            .expect("known custom permission");
+        *current = permission;
+    }
+
+    pub fn delete_custom_permission(&mut self, id: &str) {
+        self.custom_permissions
+            .retain(|permission| permission.id != id);
     }
 
     pub fn login_check(&self, username: &str) -> LoginCheck {
@@ -443,7 +598,7 @@ impl Access {
             input
                 .permissions
                 .iter()
-                .all(|id| PERMISSIONS.iter().any(|permission| permission.id == id)),
+                .all(|id| is_builtin_permission(id) || self.custom_permission(id).is_some()),
             "包含未知权限"
         );
         input.permissions.sort_unstable();
@@ -569,6 +724,10 @@ impl Access {
     }
 }
 
+pub fn is_builtin_permission(id: &str) -> bool {
+    PERMISSIONS.iter().any(|permission| permission.id == id)
+}
+
 fn all_permissions() -> Vec<String> {
     PERMISSIONS
         .iter()
@@ -579,6 +738,9 @@ fn all_permissions() -> Vec<String> {
 fn implied_view(permission: &str) -> Option<&'static str> {
     match permission {
         "sources.manage" => Some("sources.view"),
+        "metadata.manage" => Some("metadata.view"),
+        "apis.manage" => Some("apis.view"),
+        "apps.manage" | "apps.grant" => Some("apps.view"),
         "jobs.manage" | "jobs.run" => Some("jobs.view"),
         "runs.stop" => Some("runs.view"),
         "users.manage" => Some("users.view"),
@@ -601,11 +763,11 @@ fn normalize_username(input: &str) -> Result<String> {
     Ok(input.to_ascii_lowercase())
 }
 
-fn same_name(first: &str, second: &str) -> bool {
+pub(crate) fn same_name(first: &str, second: &str) -> bool {
     first.to_lowercase() == second.to_lowercase()
 }
 
-fn label(input: &str, field: &str) -> Result<String> {
+pub(crate) fn label(input: &str, field: &str) -> Result<String> {
     let input = input.trim();
     ensure!(
         (1..=120).contains(&input.chars().count()) && !input.chars().any(char::is_control),
@@ -614,7 +776,7 @@ fn label(input: &str, field: &str) -> Result<String> {
     Ok(input.to_owned())
 }
 
-fn description(input: &str) -> Result<String> {
+pub(crate) fn description(input: &str) -> Result<String> {
     let input = input.trim();
     ensure!(input.chars().count() <= 1000, "描述最多 1000 个字符");
     Ok(input.to_owned())
@@ -789,7 +951,8 @@ mod tests {
 
     #[test]
     fn management_permissions_imply_read_for_the_same_resource() {
-        let grants = Access::effective_permissions(["roles.manage", "jobs.run", "runs.stop"]);
+        let grants =
+            Access::default().effective_permissions(["roles.manage", "jobs.run", "runs.stop"]);
         assert_eq!(
             grants,
             [
@@ -801,6 +964,63 @@ mod tests {
                 "roles.manage"
             ]
         );
+    }
+
+    #[test]
+    fn custom_permissions_survive_old_state_upgrade_and_expand_only_builtin_grants() {
+        let mut access: Access = serde_json::from_value(json!({
+            "nextId": 1,
+            "users": [],
+            "roles": [{"id": 1, "name": "管理员", "description": "", "permissions": [], "builtin": true}],
+            "organizations": [],
+        }))
+        .unwrap();
+        let mut custom = CustomPermission {
+            id: "custom.runner".into(),
+            name: "运行任务".into(),
+            group: "团队权限".into(),
+            description: String::new(),
+            grants: vec!["jobs.run".into(), "jobs.run".into()],
+        };
+        custom.validate().unwrap();
+        access.create_custom_permission(custom.clone());
+        let role = access
+            .create_role(RoleInput {
+                name: "运行员".into(),
+                description: String::new(),
+                permissions: vec![custom.id.clone()],
+            })
+            .unwrap();
+        assert_eq!(
+            access.roles_permissions(&[role.id]),
+            ["jobs.view", "jobs.run"]
+        );
+        assert!(
+            access.public()["roles"][0]["permissions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("custom.runner"))
+        );
+        let mut restored: Access =
+            serde_json::from_value(serde_json::to_value(access).unwrap()).unwrap();
+        assert_eq!(
+            restored.roles_permissions(&[role.id]),
+            ["jobs.view", "jobs.run"]
+        );
+        assert_eq!(
+            restored
+                .roles_with_permission(&custom.id)
+                .next()
+                .unwrap()
+                .id,
+            role.id
+        );
+        custom.grants = vec!["custom.runner".into()];
+        assert!(custom.validate().is_err());
+        custom.grants = vec!["runs.view".into()];
+        custom.validate().unwrap();
+        restored.update_custom_permission(custom);
+        assert_eq!(restored.roles_permissions(&[role.id]), ["runs.view"]);
     }
 
     #[test]

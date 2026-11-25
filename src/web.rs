@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,15 @@ use std::time::Duration;
 #[path = "web_access.rs"]
 mod access_api;
 use access_api::authorized;
+#[path = "web_apps.rs"]
+mod apps;
+#[path = "web_data.rs"]
+mod data_api;
+#[path = "web_metadata.rs"]
+mod metadata;
+#[path = "web_store.rs"]
+mod store_db;
+use store_db::StoreDb;
 
 pub(crate) fn serve(port: u16, directory: &Path) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
@@ -76,6 +85,9 @@ pub(crate) fn serve(port: u16, directory: &Path) -> Result<()> {
                 .route("/api/runs/:id", get(run_details))
                 .route("/api/runs/:id/stop", post(stop_run))
                 .merge(access_api::routes())
+                .merge(data_api::routes())
+                .merge(metadata::routes())
+                .merge(apps::routes())
                 .layer(DefaultBodyLimit::max(256 * 1024))
                 .layer(middleware::from_fn_with_state(port, local_request))
                 .with_state(Arc::clone(&app));
@@ -200,7 +212,7 @@ fn input<T: DeserializeOwned>(body: &Bytes) -> std::result::Result<T, ApiError> 
         .map_err(|error| ApiError::invalid(format!("配置格式错误：{error}")))
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectionInput {
     name: String,
@@ -264,7 +276,7 @@ impl ConnectionInput {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Source {
     id: u64,
@@ -274,6 +286,10 @@ struct Source {
 }
 
 impl Source {
+    fn summary(&self) -> Value {
+        json!({"id": self.id, "name": self.connection.name, "kind": self.connection.kind})
+    }
+
     fn public(&self) -> Value {
         json!({
             "id":self.id, "name":self.connection.name, "kind":self.connection.kind,
@@ -283,7 +299,7 @@ impl Source {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct JobInput {
     name: String,
@@ -393,7 +409,7 @@ impl JobInput {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Job {
     id: u64,
@@ -412,14 +428,14 @@ enum RunStatus {
     Stopped,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Trigger {
     Manual,
     Scheduled,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Run {
     id: u64,
@@ -440,6 +456,14 @@ struct Store {
     runs: Vec<Run>,
     #[serde(default)]
     access: Access,
+    #[serde(default)]
+    endpoints: Vec<data_api::Endpoint>,
+    #[serde(default)]
+    applications: Vec<apps::Application>,
+    #[serde(default)]
+    standards: Vec<metadata::Standard>,
+    #[serde(default)]
+    metadata_mappings: Vec<metadata::Mapping>,
 }
 
 impl Store {
@@ -526,10 +550,11 @@ struct ActiveRun {
 struct Console {
     directory: PathBuf,
     _lock: File,
+    db: StoreDb,
     store: Store,
     sessions: Sessions,
     active: Option<ActiveRun>,
-    needs_save: bool,
+    dirty_run: Option<u64>,
 }
 
 fn private_options(path: &Path, options: &mut OpenOptions) -> std::io::Result<File> {
@@ -573,69 +598,16 @@ impl Console {
         )?;
         fs2::FileExt::try_lock_exclusive(&lock)
             .context("This DataX storage directory is already in use")?;
-        let path = directory.join("state.json");
-        let store = match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                ensure!(
-                    metadata.is_file(),
-                    "DataX state.json must be a regular file"
-                );
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    ensure!(
-                        metadata.permissions().mode() & 0o077 == 0,
-                        "DataX state.json permissions must be 0600"
-                    );
-                }
-                serde_json::from_reader(File::open(path)?)
-                    .context("Could not read DataX state.json")?
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => Store::default(),
-            Err(error) => return Err(error.into()),
-        };
-        let mut console = Self {
+        let (db, store) = StoreDb::open(directory)?;
+        Ok(Self {
             directory: directory.to_owned(),
             _lock: lock,
+            db,
             store,
             sessions: Sessions::default(),
             active: None,
-            needs_save: false,
-        };
-        for run in &mut console.store.runs {
-            if run.status == RunStatus::Running {
-                run.status = RunStatus::Failed;
-                run.finished_at = Some(Utc::now());
-                console.needs_save = true;
-            }
-        }
-        if console.needs_save {
-            console.save(&console.store)?;
-            console.needs_save = false;
-        }
-        Ok(console)
-    }
-
-    fn save(&self, store: &Store) -> Result<()> {
-        let path = self.directory.join("state.json");
-        let pending = self.directory.join(format!(
-            ".state-{}-{}.tmp",
-            std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        ));
-        let mut file = private_options(&pending, OpenOptions::new().write(true).create_new(true))?;
-        let result = (|| -> Result<()> {
-            serde_json::to_writer(&mut file, store)?;
-            file.flush()?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&pending, path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&pending);
-        }
-        result.context("Could not save DataX state.json")
+            dirty_run: None,
+        })
     }
 
     fn update<T>(
@@ -651,9 +623,11 @@ impl Console {
     ) -> std::result::Result<T, ApiError> {
         let mut store = self.store.clone();
         let result = change(&mut store)?;
-        self.save(&store).map_err(ApiError::internal)?;
+        self.db
+            .save(&store, &self.store, self.dirty_run)
+            .map_err(ApiError::internal)?;
         self.store = store;
-        self.needs_save = false;
+        self.dirty_run = None;
         Ok(result)
     }
 
@@ -714,7 +688,7 @@ impl Console {
         if let Some(run) = self.store.runs.iter_mut().find(|run| run.id == id) {
             run.status = status;
             run.finished_at = Some(Utc::now());
-            self.needs_save = true;
+            self.dirty_run = Some(id);
         }
     }
 
@@ -734,12 +708,12 @@ impl Console {
             self.active = None;
             self.finish(id, status);
         }
-        if self.needs_save {
-            if let Err(error) = self.save(&self.store) {
+        if let Some(id) = self.dirty_run {
+            if let Err(error) = self.db.save_run(&self.store, id) {
                 eprintln!("DataX Web: {error:#}");
                 return;
             }
-            self.needs_save = false;
+            self.dirty_run = None;
         }
         let now = Utc::now();
         if let Some((id, _)) = self
@@ -771,8 +745,10 @@ impl Console {
             };
             self.finish(active.id, status);
         }
-        if self.needs_save {
-            let _ = self.save(&self.store);
+        if let Some(id) = self.dirty_run {
+            if let Err(error) = self.db.save_run(&self.store, id) {
+                eprintln!("DataX Web: {error:#}");
+            }
         }
     }
 }
@@ -783,9 +759,7 @@ async fn state(State(app): State<Shared>, headers: HeaderMap) -> Api {
     let sources: Vec<_> = if can("sources.view") {
         console.store.sources.iter().map(Source::public).collect()
     } else if can("jobs.view") {
-        console.store.sources.iter().map(|source| {
-            json!({"id": source.id, "name": source.connection.name, "kind": source.connection.kind})
-        }).collect()
+        console.store.sources.iter().map(Source::summary).collect()
     } else {
         Vec::new()
     };
@@ -856,6 +830,20 @@ async fn update_source(
         connection,
         updated_at: Utc::now(),
     };
+    if data_api::source_is_used(&console.store, id)
+        && !data_api::same_source(&source.connection, &previous.connection)
+    {
+        return Err(ApiError::conflict(
+            "该数据源已发布查询接口，请先迁移或删除接口，再修改连接地址、类型或账号",
+        ));
+    }
+    if metadata::source_is_used(&console.store, id)
+        && !data_api::same_source(&source.connection, &previous.connection)
+    {
+        return Err(ApiError::conflict(
+            "该数据源仍在元数据映射中使用，请先移除映射",
+        ));
+    }
     source.connection.retain_password(&previous.connection)?;
     let same_existing_table = console.store.jobs.iter().any(|job| {
         let config = &job.config;
@@ -909,6 +897,14 @@ async fn delete_source(
         .store
         .source(id)
         .ok_or_else(|| ApiError::missing("数据源不存在"))?;
+    if data_api::source_is_used(&console.store, id) {
+        return Err(ApiError::conflict("该数据源仍被查询接口使用"));
+    }
+    if metadata::source_is_used(&console.store, id) {
+        return Err(ApiError::conflict(
+            "该数据源仍在元数据映射中使用，请先移除映射",
+        ));
+    }
     if console
         .store
         .jobs

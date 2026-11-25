@@ -1,6 +1,6 @@
 [package]
 name = "datax"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.85"
 
@@ -22,3 +22,5 @@ tokio = { version = "1", features = ["net", "rt-multi-thread", "signal"] }
 fs2 = "0.4.3"
 argon2 = { version = "0.5.3", features = ["std"] }
 getrandom = "0.3"
+subtle = "2"
+rusqlite = { version = "0.32.1", features = ["bundled"] }
