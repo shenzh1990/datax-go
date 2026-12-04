@@ -1,3 +1,4 @@
+use crate::web_meta::{self, CreateTableSchema, TableDetail};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -161,20 +162,71 @@ pub(crate) fn test_source(
         .map(|_| ())
 }
 
-pub(crate) fn source_metadata(
+pub(crate) fn source_tables(
     kind: &str,
     jdbc_url: &str,
     username: &str,
     password: &str,
-    table: Option<&str>,
+) -> Result<Vec<TableDetail>> {
+    source_operation(
+        kind,
+        jdbc_url,
+        username,
+        password,
+        json!({"operation": "sync-tables"}),
+        web_meta::MAX_DATA_RESPONSE_BYTES,
+    )
+}
+
+pub(crate) fn source_columns(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+    table: &str,
 ) -> Result<Vec<String>> {
     source_operation(
         kind,
         jdbc_url,
         username,
         password,
-        json!({ "table": table }),
+        json!({"operation": "sync-columns", "table": table}),
         512 * 1024,
+    )
+}
+
+pub(crate) fn read_table_for_create(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+    table: &str,
+    columns: &[String],
+) -> Result<CreateTableSchema> {
+    source_operation(
+        kind,
+        jdbc_url,
+        username,
+        password,
+        json!({"operation": "read-table-for-create", "table": table, "columns": columns}),
+        web_meta::MAX_DATA_RESPONSE_BYTES,
+    )
+}
+
+pub(crate) fn create_target_table(
+    kind: &str,
+    jdbc_url: &str,
+    username: &str,
+    password: &str,
+    table: &str,
+    schema: &CreateTableSchema,
+) -> Result<Value> {
+    data_operation(
+        kind,
+        jdbc_url,
+        username,
+        password,
+        json!({"operation": "create-target-table", "table": table, "schema": schema}),
     )
 }
 
@@ -326,18 +378,29 @@ pub(crate) fn child_test_source() -> Result<()> {
     let outcome = (|| {
         let mut conn = crate::db::connect(kind, &config)?;
         let kind = config["kind"].as_str().unwrap_or_default();
-        if config["metadata"]["operation"].is_string() {
-            return crate::web_meta::data(conn.as_mut(), kind, &config["metadata"]);
+        let metadata = &config["metadata"];
+        match metadata["operation"].as_str() {
+            Some("sync-tables") => {
+                Ok(serde_json::to_value(web_meta::discover_tables(conn.as_mut(), kind)?)?)
+            }
+            Some("sync-columns") => {
+                let table = metadata["table"].as_str().context("缺少表名")?;
+                Ok(json!(web_meta::discover_columns(conn.as_mut(), kind, table)?))
+            }
+            Some("read-table-for-create") => {
+                let table = metadata["table"].as_str().context("缺少读取表")?;
+                let columns: Vec<String> = serde_json::from_value(metadata["columns"].clone())?;
+                let schema = web_meta::read_table_for_create(conn.as_mut(), kind, table, &columns)?;
+                Ok(serde_json::to_value(schema)?)
+            }
+            Some("create-target-table") => {
+                let table = metadata["table"].as_str().context("缺少写入表")?;
+                let schema = serde_json::from_value(metadata["schema"].clone())?;
+                web_meta::create_target_table(conn.as_mut(), kind, table, schema)
+            }
+            Some(_) => web_meta::data(conn.as_mut(), kind, metadata),
+            None => Ok(json!([])),
         }
-        if config["metadata"].is_object() {
-            let names = crate::web_meta::discover(
-                conn.as_mut(),
-                kind,
-                config["metadata"]["table"].as_str(),
-            )?;
-            return Ok(json!(names));
-        }
-        Ok(json!([]))
     })();
     let values = outcome.unwrap_or_else(|error| {
         let mut message = format!("{error:#}");

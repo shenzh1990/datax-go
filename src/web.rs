@@ -75,7 +75,10 @@ pub(crate) fn serve(port: u16, directory: &Path) -> Result<()> {
                 .route("/api/sources/test", post(test_source_input))
                 .route("/api/sources/:id", put(update_source).delete(delete_source))
                 .route("/api/sources/:id/test", post(test_saved_source))
-                .route("/api/sources/:id/tables", get(source_tables))
+                .route(
+                    "/api/sources/:id/tables",
+                    get(source_tables).post(create_target_table),
+                )
                 .route("/api/sources/:id/columns", get(source_columns))
                 .route("/api/jobs", post(create_job))
                 .route("/api/jobs/preview", post(preview_job))
@@ -1014,14 +1017,67 @@ async fn source_tables(
         source_connection(&console, id)?
     };
     check_connection(connection, |connection| {
-        let values = web_run::source_metadata(
+        let details = web_run::source_tables(
             &connection.kind,
             &connection.jdbc_url,
             &connection.username,
             connection.password(),
-            None,
         )?;
-        Ok(json!({"tables":values}))
+        let names: Vec<_> = details.iter().map(|table| table.name.as_str()).collect();
+        Ok(json!({"tables": names, "tableDetails": details}))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateTargetTable {
+    source_id: u64,
+    source_table: String,
+    #[serde(default)]
+    source_columns: Vec<String>,
+    #[serde(default)]
+    target_table: String,
+}
+
+async fn create_target_table(
+    State(app): State<Shared>,
+    RoutePath(id): RoutePath<u64>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Api {
+    let (source, target, request) = {
+        let (console, _, _) = authorized(&app, &headers, &["jobs.manage"])?;
+        require_metadata_header(&headers)?;
+        let request: CreateTargetTable = input(&body)?;
+        if request.source_table.trim().is_empty() {
+            return Err(ApiError::invalid("请先填写读取表"));
+        }
+        (
+            source_connection(&console, request.source_id)?,
+            source_connection(&console, id)?,
+            request,
+        )
+    };
+    check_connection(source, move |source| {
+        let schema = web_run::read_table_for_create(
+            &source.kind,
+            &source.jdbc_url,
+            &source.username,
+            source.password(),
+            &request.source_table,
+            &request.source_columns,
+        )
+        .context("读取表结构失败")?;
+        web_run::create_target_table(
+            &target.kind,
+            &target.jdbc_url,
+            &target.username,
+            target.password(),
+            &request.target_table,
+            &schema,
+        )
+        .context("创建写入表失败")
     })
     .await
 }
@@ -1046,12 +1102,12 @@ async fn source_columns(
         return Err(ApiError::invalid("请填写表名"));
     }
     check_connection(connection, move |connection| {
-        let values = web_run::source_metadata(
+        let values = web_run::source_columns(
             &connection.kind,
             &connection.jdbc_url,
             &connection.username,
             connection.password(),
-            Some(&query.table),
+            &query.table,
         )?;
         Ok(json!({"columns":values}))
     })

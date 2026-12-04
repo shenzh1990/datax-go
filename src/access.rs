@@ -47,15 +47,15 @@ const PERMISSIONS: &[Permission] = &[
     },
     Permission {
         id: "metadata.view",
-        name: "查看标准元数据",
+        name: "查看标准数据集",
         group: "数据服务",
-        description: "查看已保存的标准元数据和字段定义。",
+        description: "查看已保存的标准数据集和字段定义。",
     },
     Permission {
         id: "metadata.manage",
-        name: "管理标准元数据",
+        name: "管理标准数据集",
         group: "数据服务",
-        description: "新增、编辑和删除标准元数据，读取数据源的表、视图和字段结构。",
+        description: "新增、编辑和删除标准数据集，读取数据源的表、视图和字段结构。",
     },
     Permission {
         id: "apis.view",

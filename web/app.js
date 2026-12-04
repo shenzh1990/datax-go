@@ -11,7 +11,7 @@ const pages = {
   jobs: ['同步任务', '配置源表到目标表的同步规则和运行计划。'],
   runs: ['执行记录', '查看运行状态、耗时和执行日志。'],
   data: ['数据浏览', '查看已连接数据源的表、视图、字段和数据。'],
-  metadata: ['元数据管理', '从数据源提取字段，或手动维护可复用的数据集标准。'],
+  metadata: ['标准数据集', '从数据源提取字段，或手动维护可复用的数据集标准。'],
   apis: ['接口管理', '将数据源中的表或视图发布为只读 JSON 接口。'],
   users: ['用户管理', '管理登录账号、所属机构和角色。'],
   roles: ['角色管理', '维护可分配给用户的角色。'],
@@ -256,8 +256,9 @@ function overview() {
   const today = activity.filter(({ startedAt }) => dateKey(startedAt) === dateKey(new Date()));
   const completed = today.filter(({ status }) => status === 'success' || status === 'failed');
   const rate = completed.length ? Math.round(completed.filter(({ status }) => status === 'success').length / completed.length * 100) : '—';
-  const process = [
+  const shortcuts = [
     ['sources', 'database', '连接数据源', '配置源库和目标库', '查看数据源 →'],
+    ['metadata', 'metadata', '维护数据集标准', '从数据源提取字段或手动定义', '标准数据集 →'],
     ['jobs', 'jobs', '构建同步任务', '选择表、字段和运行频率', '查看任务 →'],
     ['runs', 'runs', '检查执行结果', '查看进度与日志', '查看记录 →'],
   ].filter(([page]) => can(`${page}.view`));
@@ -267,10 +268,10 @@ function overview() {
       ${metric('今日执行', formatNumber.format(today.length), '次')}
       ${metric('今日成功率', rate, completed.length ? '%' : '')}
     </section>
-    <div class="overview-grid${process.length ? '' : ' full-width'}">
+    <div class="overview-grid${shortcuts.length ? '' : ' full-width'}">
       <section class="panel" aria-labelledby="activity-title"><header class="panel-head"><h2 id="activity-title">执行趋势</h2><span class="panel-subtitle">近 7 天 · 次 / 日</span></header>${chart(activity)}</section>
-      ${process.length ? `<section class="panel" aria-labelledby="setup-title"><header class="panel-head"><h2 id="setup-title">同步流程</h2></header>
-        <ul class="setup">${process.map(([page, symbol, title, hint, link]) => `<li><span class="setup-icon">${icon(symbol)}</span><span><strong>${title}</strong><small>${hint}</small></span>${pageLink(link, page)}</li>`).join('')}</ul>
+      ${shortcuts.length ? `<section class="panel" aria-labelledby="setup-title"><header class="panel-head"><h2 id="setup-title">工作入口</h2></header>
+        <ul class="setup">${shortcuts.map(([page, symbol, title, hint, link]) => `<li><span class="setup-icon">${icon(symbol)}</span><span><strong>${title}</strong><small>${hint}</small></span>${pageLink(link, page)}</li>`).join('')}</ul>
       </section>` : ''}
     </div>
     <section class="panel" aria-labelledby="recent-title"><header class="panel-head"><h2 id="recent-title">最近执行</h2>${can('runs.view') ? pageLink('全部记录 →', 'runs') : ''}</header>${runTable(activity.slice(0, 5), false)}</section>`;
@@ -531,7 +532,7 @@ function browseDetail() {
   if (!object) return `<section class="panel">${empty('选择表或视图', '从对象目录选择要浏览的数据。', 'data')}</section>`;
   const header = `<header class="panel-head data-object-header"><div><h2>${escape(object.name)}</h2><span class="panel-subtitle mono">${escape(object.schema)}</span></div>
     <div class="metadata-object-actions"><span class="tag">${escape(objectKinds[object.kind] ?? object.kind)}</span>
-      ${columns?.length && can('metadata.manage') ? action('设为标准元数据', 'standardize-object', '', 'secondary small') + action('配置字段映射', 'map-browse-object', '', 'secondary small') : ''}</div></header>`;
+      ${columns?.length && can('metadata.manage') ? action('设为标准数据集', 'standardize-object', '', 'secondary small') + action('配置字段映射', 'map-browse-object', '', 'secondary small') : ''}</div></header>`;
   if (columnsError || !columns) {
     const feedback = columnsError ? `<p role="alert" class="inline-error data-message">${escape(columnsError)} ${action('重试', 'browse-object', browsing.objects.indexOf(object))}</p>` : '<p role="status" class="data-message">正在读取字段…</p>';
     return `<section class="panel">${header}${feedback}</section>`;
@@ -687,7 +688,7 @@ function browseMappingControl(id) {
   const choices = mappingsForBrowse();
   if (!choices.length) return '';
   return field('结果字段', select('browseMapping', [['', '原始字段'], ...choices.map((mapping) => [mapping.id, mappingLabel(mapping)])], id),
-    '选择标准元数据后，结果按字段映射输出。筛选和排序仍使用源字段。');
+    '选择标准数据集后，结果按字段映射输出。筛选和排序仍使用源字段。');
 }
 
 function updateBrowseMappings() {
@@ -914,9 +915,9 @@ function metadataRows() {
     <td>${formatNumber.format(fields.length)} 项</td><td>${date(updatedAt)}</td>
     <td><div class="cell-actions">${action('查看', 'view-metadata', id)}
       ${can('metadata.manage') ? action('编辑', 'edit-metadata', id) + action('删除', 'delete-metadata', id, 'link danger') : ''}</div></td></tr>`);
-  return { items, rows: rows.length ? table(['标准元数据', '来源', '字段数', '更新时间', '操作'], rows)
+  return { items, rows: rows.length ? table(['标准数据集', '来源', '字段数', '更新时间', '操作'], rows)
     : all.length ? empty('没有匹配的标准', '试试其他搜索词。', 'metadata')
-    : empty('暂无标准元数据', can('metadata.manage') ? '可从数据源提取字段，或手动新建标准。' : '已保存的数据集标准会显示在这里。', 'metadata') };
+    : empty('暂无标准数据集', can('metadata.manage') ? '点击「新建标准数据集」填写字段，或接入数据源后使用「从数据源提取」。' : '已保存的标准数据集会显示在这里。', 'metadata') };
 }
 
 function metadataDetails(standard) {
@@ -969,7 +970,7 @@ function metadataCode(origin) {
 
 function metadataForm(standard, { extract = false, origin, fields } = {}) {
   const current = standard ?? { name: origin?.object, code: origin && metadataCode(origin), origin, fields };
-  dialog(standard ? '编辑标准元数据' : '新建标准元数据', `<form id="metadata-form" class="form-grid" data-id="${escape(standard?.id)}">
+  dialog(standard ? '编辑标准数据集' : '新建标准数据集', `<form id="metadata-form" class="form-grid" data-id="${escape(standard?.id)}">
     <div class="metadata-origin full" id="metadata-origin"></div>
     <details class="options full" id="metadata-extractor" ${extract ? 'open' : ''}><summary>从数据源提取字段</summary>
       <div class="form-grid" id="metadata-picker"></div>
@@ -1117,7 +1118,7 @@ function metadataPayload(form) {
 }
 
 function mappingLabel(mapping) {
-  return mapping.standardName || metadataItem(mapping.standardId)?.name || '标准元数据';
+  return mapping.standardName || metadataItem(mapping.standardId)?.name || '标准数据集';
 }
 
 function mappingItem(id) {
@@ -1133,7 +1134,7 @@ function mappingPanel() {
       ${can('metadata.manage') ? action('编辑', 'edit-mapping', mapping.id) + action('删除', 'delete-mapping', mapping.id, 'link danger') : ''}</div></td></tr>`);
   return `<section class="panel mapping-panel" aria-labelledby="mapping-title"><header class="panel-head">
     <h2 id="mapping-title">字段映射</h2>${can('metadata.manage') && metadataState.standards.length ? action('+ 新建映射', 'add-mapping', '', 'secondary small') : ''}</header>
-    ${rows.length ? table(['来源数据集', '标准元数据', '已映射字段', '更新时间', '操作'], rows)
+    ${rows.length ? table(['来源数据集', '标准数据集', '已映射字段', '更新时间', '操作'], rows)
       : empty('暂无字段映射', '映射来源字段后，可按标准字段输出查询结果。', 'metadata')}</section>`;
 }
 
@@ -1153,7 +1154,7 @@ async function mappingForm(button, current, origin = current?.origin) {
     const [{ sources }, { standards }] = await Promise.all([api('data/sources'), api('metadata')]);
     if (!button.isConnected || !can('metadata.manage')) return;
     if (!sources.length || !standards.length) {
-      const message = !sources.length ? '请先添加数据源。' : '请先新建标准元数据，再配置字段映射。';
+      const message = !sources.length ? '请先添加数据源。' : '请先新建标准数据集，再配置字段映射。';
       dialog('新建字段映射', `<p class="dialog-caption">${message}</p><div class="dialog-actions">${action('关闭', 'close', '', 'secondary')}
         ${sources.length ? action('新建标准', 'add-metadata', '', '') : ''}</div>`);
       return;
@@ -1161,7 +1162,7 @@ async function mappingForm(button, current, origin = current?.origin) {
     dialog(current ? '编辑字段映射' : '新建字段映射', `<form id="metadata-mapping-form" class="form-grid" data-id="${escape(current?.id)}">
       ${field('来源数据源', select('mapSource', [['', '选择数据源'], ...sources.map(({ id, name }) => [id, name])], origin?.sourceId, 'required'))}
       <div id="mapping-object-picker">${mappingObjectField([])}</div>
-      ${field('目标标准', select('mapStandard', [['', '选择标准元数据'], ...standards.map(({ id, name, code }) => [id, `${name} · ${code}`])], current?.standardId, 'required'), '', true)}
+      ${field('目标标准', select('mapStandard', [['', '选择标准数据集'], ...standards.map(({ id, name, code }) => [id, `${name} · ${code}`])], current?.standardId, 'required'), '', true)}
       <div id="mapping-fields" class="full mapping-fields"></div>
       <p class="inline-error full" role="alert" hidden></p>
       <div class="dialog-actions full">${cancelButton()}<button type="submit" class="button">保存映射</button></div>
@@ -1464,7 +1465,7 @@ function render() {
   if (page === 'organizations' && can('apps.view')) pageActions = action('应用管理', 'apps-by-org', '', 'secondary') + pageActions;
   if (page === 'apis' && sourceDirectory?.length && can('apis.manage')) pageActions = action('+ 新建接口', 'add-endpoint', '', '');
   if (page === 'apps' && applicationState?.organizations.length && can('apps.manage') && can('apps.grant')) pageActions = action('+ 新建应用', 'add-app', '', '');
-  if (page === 'metadata' && can('metadata.manage')) pageActions = action('从数据源提取', 'import-metadata', '', 'secondary') + action('+ 新建标准', 'add-metadata', '', '');
+  if (page === 'metadata' && can('metadata.manage')) pageActions = action('从数据源提取', 'import-metadata', '', 'secondary') + action('+ 新建标准数据集', 'add-metadata', '', '');
   const error = workspaceError ? `<div class="panel workspace-error" role="alert">读取工作区失败。${escape(workspaceError)}</div>` : '';
   const ready = { data: sourceDirectory, apis: endpointState, apps: applicationState, metadata: metadataState }[page] ?? (accessPages.includes(page) ? accessState : syncPages.includes(page) ? snapshot : undefined);
   let content = '';
@@ -1523,7 +1524,7 @@ function dialog(title, content, wide = false) {
 }
 
 function inlineError(container, message = '') {
-  const error = container.querySelector('.inline-error');
+  const error = container.querySelector('.inline-error:not(.metadata-message)');
   error.hidden = !message;
   error.textContent = message;
 }
@@ -1685,10 +1686,14 @@ function splitColumns(value) {
 
 function endpoint(role, label, job) {
   const datasourceOptions = [['', '请选择数据源'], ...snapshot.sources.map(({ id, name, kind }) => [id, `${name} · ${kinds[kind]?.[0] ?? kind}`])];
-  const listId = `${role}-tables`;
   return `<fieldset class="fieldset" data-endpoint="${role}"><legend>${label}</legend><div class="form-grid">
     ${field('数据源', select(`${role}Id`, datasourceOptions, job[`${role}Id`], 'required'), '', true)}
-    <div class="full metadata-field">${field('表名', input(`${role}Table`, job[`${role}Table`], `list="${listId}" required maxlength="512" placeholder="例如 public.users" spellcheck="false"`))}${action('加载表', 'load-tables', role, 'secondary small')}<datalist id="${listId}"></datalist></div>
+    <div class="full metadata-field">${field('表名', input(`${role}Table`, job[`${role}Table`], 'required maxlength="512" placeholder="例如 public.users" spellcheck="false"'))}${action('加载表', 'load-tables', role, 'secondary small')}</div>
+    <details class="full table-picker" hidden><summary>表列表</summary>
+      ${field('搜索表', input(`${role}TableSearch`, '', 'type="search" data-table-search placeholder="输入表名或备注" autocomplete="off"'))}
+      <p class="count" role="status"></p><ul class="data-object-list" aria-label="${label}表列表"></ul>
+    </details>
+    ${role === 'target' ? `<div class="full metadata-object-actions">${action('立即按读取表建表', 'create-target-table', '', 'secondary small')}<small>表名留空时沿用读取表名。</small></div>` : ''}
     <div class="full metadata-field align-start">${field('字段', textarea(`${role}Columns`, (job[`${role}Columns`] ?? []).join(', '), 'required maxlength="16000" rows="2" placeholder="id, name, updated_at" spellcheck="false"'), '用逗号或换行分隔，按位置映射字段。')}${action('加载字段', 'load-columns', role, 'secondary small')}</div>
     <div class="full column-picker" hidden></div><p class="full metadata-message" role="status" hidden></p>
     ${role === 'target' ? `<div class="full" id="write-mode">${field('MySQL 写入方式', select('writeMode', [['insert', '插入（INSERT）'], ['update', '重复键时更新'], ['replace', '重复键时替换（REPLACE）']], job.writeMode ?? 'insert'), '替换模式会删除冲突行，再写入新行。')}</div>` : ''}
@@ -1771,8 +1776,34 @@ function resetMetadata(fieldset, tables = false) {
   const picker = fieldset.querySelector('.column-picker');
   picker.hidden = true;
   picker.replaceChildren();
-  if (tables) fieldset.querySelector('datalist').replaceChildren();
+  if (tables) {
+    const tablePicker = fieldset.querySelector('.table-picker');
+    tablePicker.hidden = true;
+    tablePicker.open = false;
+    tablePicker.tables = [];
+    tablePicker.querySelector('ul').replaceChildren();
+  }
   metadataMessage(fieldset, '');
+}
+
+function filterJobTables(search) {
+  const picker = search.closest('.table-picker');
+  const tables = picker.tables.filter(({ name, comment }) => matches(search.value, name, name.replace(/["`]/g, ''), comment));
+  picker.querySelector('ul').innerHTML = tables.map(({ name, comment }) => `<li>
+    <button type="button" class="data-object" data-action="choose-table" data-id="${escape(name)}">
+      <span class="data-object-name"><strong>${escape(name)}</strong>${comment ? `<small>${escape(comment)}</small>` : ''}</span>
+    </button></li>`).join('');
+  picker.querySelector('.count').textContent = tables.length ? `找到 ${tables.length} 张表` : '没有匹配的表。';
+}
+
+function chooseJobTable(button, name) {
+  const fieldset = button.closest('fieldset');
+  const input = button.form.elements[`${fieldset.dataset.endpoint}Table`];
+  input.value = name;
+  button.closest('.table-picker').open = false;
+  resetMetadata(fieldset);
+  hidePreview(button.form);
+  input.focus();
 }
 
 async function loadMetadata(button, columns) {
@@ -1791,10 +1822,13 @@ async function loadMetadata(button, columns) {
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
   metadataMessage(fieldset, columns ? '正在读取字段…' : '正在读取表列表…');
+  const current = () => button.isConnected && editor.open && source.value === id
+    && (role !== 'source' || !form.elements.querySql.value.trim())
+    && (!columns || table.value.trim() === name);
   try {
     const path = columns ? `columns?${new URLSearchParams({ table: name })}` : 'tables';
     const result = await api(`sources/${id}/${path}`, 'GET', undefined, { 'X-DataX-Metadata': '1' });
-    if (source.value !== id || !button.isConnected || (columns && table.value.trim() !== name)) return;
+    if (!current()) return;
     if (columns) {
       const picker = fieldset.querySelector('.column-picker');
       const selected = splitColumns(form.elements[`${role}Columns`].value);
@@ -1803,16 +1837,72 @@ async function loadMetadata(button, columns) {
       picker.hidden = !result.columns.length;
       metadataMessage(fieldset, result.columns.length ? `找到 ${result.columns.length} 个字段` : '未找到可读取的字段。');
     } else {
-      fieldset.querySelector('datalist').replaceChildren(...result.tables.map((name) => new Option(name, name)));
-      metadataMessage(fieldset, result.tables.length ? `找到 ${result.tables.length} 张表，可展开列表或输入筛选。` : '未找到可读取的表。');
-      if (result.tables.length) table.focus();
+      const picker = fieldset.querySelector('.table-picker');
+      picker.tables = result.tableDetails ?? result.tables.map((name) => ({ name }));
+      picker.hidden = !picker.tables.length;
+      picker.open = !picker.hidden;
+      metadataMessage(fieldset, picker.hidden ? '未找到可读取的表。' : '');
+      if (!picker.hidden) {
+        const search = picker.querySelector('input');
+        search.value = '';
+        filterJobTables(search);
+        search.focus();
+      }
     }
   } catch (error) {
-    if (button.isConnected && source.value === id && (!columns || table.value.trim() === name)) metadataMessage(fieldset, error.message, true);
+    if (current()) metadataMessage(fieldset, error.message, true);
   } finally {
     button.disabled = role === 'source' && Boolean(form.elements.querySql.value.trim());
     button.removeAttribute('aria-busy');
   }
+}
+
+function createTargetTable(button) {
+  const form = button.form;
+  const target = button.closest('fieldset');
+  const { sourceId, sourceTable, sourceColumns, targetId, targetTable, targetColumns, querySql } = form.elements;
+  if (querySql.value.trim()) {
+    metadataMessage(target, '按读取表建表需要使用表模式。', true);
+    return;
+  }
+  const missing = [sourceId, sourceTable, targetId].find((field) => !field.value.trim());
+  if (missing) {
+    metadataMessage(target, '请先选择读取端数据源、读取表和写入端数据源。', true);
+    missing.focus();
+    return;
+  }
+  const fields = [sourceId, sourceTable, sourceColumns, targetId, targetTable, targetColumns, querySql]
+    .map((field) => [field, field.value]);
+  const data = {
+    sourceId: Number(sourceId.value), sourceTable: sourceTable.value.trim(),
+    sourceColumns: splitColumns(sourceColumns.value), targetTable: targetTable.value.trim(),
+  };
+  withButton(button, async () => {
+    metadataMessage(target, '正在创建写入表…');
+    try {
+      const result = await api(`sources/${targetId.value}/tables`, 'POST', data, { 'X-DataX-Metadata': '1' });
+      const message = `已创建写入表 ${result.table}`;
+      if (!form.isConnected || !editor.open) {
+        notify(message);
+        return;
+      }
+      if (fields.some(([field, value]) => field.value !== value)) {
+        metadataMessage(target, message);
+        return;
+      }
+      sourceTable.value = result.sourceTable;
+      sourceColumns.value = result.sourceColumns.join(', ');
+      targetColumns.value = result.columns.join(', ');
+      targetTable.value = result.table;
+      resetMetadata(form.querySelector('[data-endpoint="source"]'));
+      resetMetadata(target, true);
+      hidePreview(form);
+      metadataMessage(target, `${message}，已填入字段映射。`);
+    } catch (error) {
+      if (form.isConnected && editor.open) metadataMessage(target, error.message, true);
+      else notify(error.message, true);
+    }
+  });
 }
 
 function applyColumns(button) {
@@ -1988,15 +2078,25 @@ editor.addEventListener('input', (event) => {
   const field = event.target;
   const form = field.form;
   if (form?.id === 'job-form') {
+    if (field.hasAttribute('data-table-search')) {
+      filterJobTables(field);
+      return;
+    }
     syncJobMode(form);
     if (!field.hasAttribute('data-column')) hidePreview(form);
-    if (field.name === 'querySql' && field.value.trim()) resetMetadata(form.querySelector('[data-endpoint="source"]'));
+    if (field.name === 'querySql' && field.value.trim()) resetMetadata(form.querySelector('[data-endpoint="source"]'), true);
     if (field.name === 'sourceTable' || field.name === 'targetTable') resetMetadata(field.closest('fieldset'));
   }
   if (form?.id === 'source-form') {
     form.querySelector('#source-result').hidden = true;
     if (field.name === 'password' && field.value && form.elements.clearPassword) form.elements.clearPassword.checked = false;
   }
+});
+
+editor.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing || !event.target.matches('[data-table-search]')) return;
+  event.preventDefault();
+  event.target.closest('.table-picker').querySelector('[data-action="choose-table"]')?.focus();
 });
 
 editor.addEventListener('change', (event) => {
@@ -2075,7 +2175,7 @@ editor.addEventListener('submit', (event) => {
             location.hash = 'metadata';
           }
         }
-        await afterMutation('标准元数据已保存');
+        await afterMutation('标准数据集已保存');
       } catch (error) { if (form.isConnected) inlineError(form, error.message); }
     });
     return;
@@ -2166,10 +2266,10 @@ const actions = {
   'delete-metadata': (_, id) => {
     const standard = metadataItem(id);
     if (!standard) return;
-    confirmDialog('删除标准元数据', `删除「${standard.name}」？`, '删除', async () => {
+    confirmDialog('删除标准数据集', `删除「${standard.name}」？`, '删除', async () => {
       await api(`metadata/${id}`, 'DELETE');
       editor.close();
-      await afterMutation('标准元数据已删除');
+      await afterMutation('标准数据集已删除');
     });
   },
   'standardize-object': () => {
@@ -2433,7 +2533,9 @@ const actions = {
     });
   },
   'load-tables': (button) => loadMetadata(button, false),
+  'choose-table': chooseJobTable,
   'load-columns': (button) => loadMetadata(button, true),
+  'create-target-table': (button) => createTargetTable(button),
   'select-columns': (button) => {
     for (const checkbox of button.closest('fieldset').querySelectorAll('[data-column]')) checkbox.checked = true;
   },

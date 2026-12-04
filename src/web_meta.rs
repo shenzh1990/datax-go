@@ -5,49 +5,85 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-pub(crate) fn discover(
+#[path = "web_meta_create.rs"]
+mod create;
+pub(crate) use create::{CreateTableSchema, create_target_table, read_table_for_create};
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct TableDetail {
+    pub(crate) name: String,
+    comment: String,
+}
+
+pub(crate) fn discover_tables(conn: &mut dyn Conn, kind: &str) -> Result<Vec<TableDetail>> {
+    let quote = if kind == "mysql" { '`' } else { '"' };
+    // shortcut: cap remarks at 1000 characters, fetch full remarks on demand if needed.
+    let sql = match kind {
+        "mysql" => "SELECT TABLE_SCHEMA, TABLE_NAME, CASE WHEN TABLE_TYPE = 'VIEW' THEN '' ELSE LEFT(TABLE_COMMENT, 1000) END \
+                    FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
+        "postgresql" => "SELECT t.table_schema, t.table_name, left(pg_catalog.obj_description(c.oid, 'pg_class'), 1000) \
+                         FROM information_schema.tables t JOIN pg_catalog.pg_namespace n ON n.nspname = t.table_schema \
+                         JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.table_name \
+                         WHERE t.table_schema NOT IN ('pg_catalog', 'information_schema') \
+                         AND t.table_schema NOT LIKE 'pg_temp_%' ORDER BY 1, 2",
+        "oracle" => "SELECT t.owner, t.table_name, SUBSTR(COALESCE( \
+                       (SELECT MAX(m.comments) FROM ALL_MVIEW_COMMENTS m WHERE m.owner = t.owner AND m.mview_name = t.table_name), \
+                       (SELECT MAX(c.comments) FROM ALL_TAB_COMMENTS c WHERE c.owner = t.owner AND c.table_name = t.table_name) \
+                     ), 1, 1000) FROM ( \
+                     SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') \
+                     UNION SELECT OWNER, VIEW_NAME FROM ALL_VIEWS WHERE OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') \
+                     ) t ORDER BY 1, 2",
+        _ => bail!("不支持的数据源类型"),
+    };
+    let mut tables = Vec::new();
+    conn.read_rows(sql, &mut |record| {
+        ensure!(tables.len() < 5000, "表或字段数量超过 5000，请手动填写");
+        let [Column::String(schema), Column::String(table), comment] = record.columns.as_slice()
+        else {
+            bail!("数据库返回的表目录格式无效");
+        };
+        ensure!(table.len() + schema.len() <= 1024, "数据库返回的表名过长");
+        let comment = match comment {
+            Column::String(comment) => comment.clone(),
+            Column::Null => String::new(),
+            _ => bail!("数据库返回的表备注格式无效"),
+        };
+        tables.push(TableDetail {
+            name: format!("{}.{}", quoted(quote, schema), quoted(quote, table)),
+            comment,
+        });
+        Ok(())
+    })?;
+    Ok(tables)
+}
+
+pub(crate) fn discover_columns(
     conn: &mut dyn Conn,
     kind: &str,
-    table: Option<&str>,
+    table: &str,
 ) -> Result<Vec<String>> {
     let quote = if kind == "mysql" { '`' } else { '"' };
-    let sql = match table {
-        None => match kind {
-            "mysql" => "SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
-            "postgresql" => "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pg_temp_%' ORDER BY table_schema, table_name",
-            "oracle" => "SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') UNION SELECT OWNER, VIEW_NAME FROM ALL_VIEWS WHERE OWNER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') ORDER BY 1, 2",
-            _ => bail!("不支持的数据源类型"),
-        }
-        .to_owned(),
-        Some(table) => {
-            let (schema, table) = table_parts(kind, table)?;
-            let table = literal(kind, &table);
-            let default_schema = match kind {
-                "mysql" => "DATABASE()",
-                "postgresql" => "current_schema()",
-                "oracle" => "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')",
-                _ => bail!("不支持的数据源类型"),
-            };
-            let schema = schema
-                .map(|name| literal(kind, &name))
-                .unwrap_or_else(|| default_schema.to_owned());
-            match kind {
-                "mysql" => format!("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA = BINARY {schema} AND BINARY TABLE_NAME = BINARY {table} ORDER BY ORDINAL_POSITION"),
-                "postgresql" => format!("SELECT column_name FROM information_schema.columns WHERE table_schema = {schema} AND table_name = {table} ORDER BY ordinal_position"),
-                "oracle" => format!("SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER = {schema} AND TABLE_NAME = {table} ORDER BY COLUMN_ID"),
-                _ => unreachable!(),
-            }
-        }
+    let (schema, table) = table_parts(kind, table)?;
+    let table = literal(kind, &table);
+    let default_schema = match kind {
+        "mysql" => "DATABASE()",
+        "postgresql" => "current_schema()",
+        "oracle" => "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')",
+        _ => bail!("不支持的数据源类型"),
+    };
+    let schema = schema
+        .map(|name| literal(kind, &name))
+        .unwrap_or_else(|| default_schema.to_owned());
+    let sql = match kind {
+        "mysql" => format!("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE BINARY TABLE_SCHEMA = BINARY {schema} AND BINARY TABLE_NAME = BINARY {table} ORDER BY ORDINAL_POSITION"),
+        "postgresql" => format!("SELECT column_name FROM information_schema.columns WHERE table_schema = {schema} AND table_name = {table} ORDER BY ordinal_position"),
+        "oracle" => format!("SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS WHERE OWNER = {schema} AND TABLE_NAME = {table} ORDER BY COLUMN_ID"),
+        _ => unreachable!(),
     };
     let mut names = Vec::new();
     conn.read_rows(&sql, &mut |record| {
         ensure!(names.len() < 5000, "表或字段数量超过 5000，请手动填写");
         let name = match record.columns.as_slice() {
-            [Column::String(schema), Column::String(table)]
-                if table.len() + schema.len() <= 1024 =>
-            {
-                format!("{}.{}", quoted(quote, schema), quoted(quote, table))
-            }
             [Column::String(column)] if column.len() <= 1024 => quoted(quote, column),
             _ => bail!("数据库返回的元数据格式无效"),
         };
@@ -639,6 +675,18 @@ mod tests {
                     ],
                 ),
                 ("o.OWNER = 'sales' AND o.OBJECT_NAME = 'QUOTED_VIEW'", vec![]),
+                ("FROM ALL_TAB_COMMENTS", vec![
+                    Record::new(vec![
+                        Column::String("SALES".into()),
+                        Column::String("DAILY".into()),
+                        Column::String("每日销售汇总".into()),
+                    ]),
+                    Record::new(vec![
+                        Column::String("SALES".into()),
+                        Column::String("QUOTED_VIEW".into()),
+                        Column::Null,
+                    ]),
+                ]),
             ].into(),
             ..OracleFixture::default()
         };
@@ -662,6 +710,13 @@ mod tests {
         );
         let wrong_owner = json!({"operation": "columns", "schema": "sales", "name": "QUOTED_VIEW"});
         assert!(data(&mut fixture, "oracle", &wrong_owner).is_err());
+        assert_eq!(
+            json!(discover_tables(&mut fixture, "oracle").unwrap()),
+            json!([
+                {"name": r#""SALES"."DAILY""#, "comment": "每日销售汇总"},
+                {"name": r#""SALES"."QUOTED_VIEW""#, "comment": ""}
+            ])
+        );
         assert!(fixture.select.is_empty());
     }
 }
